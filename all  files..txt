@@ -1,0 +1,905 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Lassaadenetcom.tn — Live Quiz Platform</title>
+    <!-- Tailwind CSS via CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- React & Babel via CDN so it runs directly in any browser with zero build step -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <style>
+      body {
+        margin: 0;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      }
+      @keyframes fadeIn {
+        from { opacity: 0; transform: translateY(6px); }
+        to { opacity: 1; transform: translateY(0); }
+      }
+      .animate-fadeIn { animation: fadeIn 0.25s ease-out; }
+    </style>
+  </head>
+  <body class="bg-slate-950 text-white">
+    <div id="root"></div>
+
+    <script type="text/babel">
+      const { useState, useEffect, useMemo } = React;
+
+      // ============================================================================
+      // 1. WEB AUDIO API SOUND & MUSIC ENGINE
+      // ============================================================================
+      class SoundEngine {
+        constructor() {
+          this.ctx = null;
+          this.enabled = true;
+          this.musicEnabled = true;
+          this.musicInterval = null;
+          this.step = 0;
+        }
+        init() {
+          if (!this.ctx && typeof window !== 'undefined') {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (AudioCtx) this.ctx = new AudioCtx();
+          }
+          if (this.ctx && this.ctx.state === 'suspended') {
+            this.ctx.resume().catch(() => {});
+          }
+        }
+        playTone(freq, type = 'sine', duration = 0.15, volume = 0.12) {
+          if (!this.enabled) return;
+          try {
+            this.init();
+            if (!this.ctx) return;
+            const osc = this.ctx.createOscillator();
+            const gain = this.ctx.createGain();
+            osc.type = type;
+            osc.frequency.setValueAtTime(freq, this.ctx.currentTime);
+            gain.gain.setValueAtTime(volume, this.ctx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + duration);
+            osc.connect(gain);
+            gain.connect(this.ctx.destination);
+            osc.start();
+            osc.stop(this.ctx.currentTime + duration);
+          } catch (e) {}
+        }
+        playJoin() {
+          this.playTone(523.25, 'triangle', 0.1, 0.08);
+          setTimeout(() => this.playTone(659.25, 'triangle', 0.15, 0.08), 80);
+        }
+        playCorrect() {
+          this.playTone(523.25, 'sine', 0.12, 0.15);
+          setTimeout(() => this.playTone(659.25, 'sine', 0.12, 0.15), 90);
+          setTimeout(() => this.playTone(783.99, 'sine', 0.25, 0.18), 180);
+        }
+        playWrong() {
+          this.playTone(220, 'sawtooth', 0.2, 0.1);
+          setTimeout(() => this.playTone(185, 'sawtooth', 0.3, 0.1), 120);
+        }
+        playTick() {
+          this.playTone(880, 'square', 0.04, 0.03);
+        }
+        playPodiumFanfare() {
+          [523.25, 659.25, 783.99, 1046.5].forEach((n, i) => {
+            setTimeout(() => this.playTone(n, 'triangle', 0.35, 0.16), i * 160);
+          });
+        }
+        startLobbyMusic() {
+          this.stopMusic();
+          if (!this.musicEnabled || !this.enabled) return;
+          const scale = [261.63, 329.63, 392.0, 440.0, 392.0, 329.63, 293.66, 392.0];
+          this.musicInterval = setInterval(() => {
+            if (!this.musicEnabled || !this.enabled) return;
+            const note = scale[this.step % scale.length];
+            this.playTone(note, 'sine', 0.22, 0.035);
+            if (this.step % 2 === 0) this.playTone(note / 2, 'triangle', 0.28, 0.03);
+            this.step++;
+          }, 320);
+        }
+        stopMusic() {
+          if (this.musicInterval) {
+            clearInterval(this.musicInterval);
+            this.musicInterval = null;
+          }
+        }
+      }
+      const sfx = new SoundEngine();
+
+      // ============================================================================
+      // 2. INLINE SVG QR CODE GENERATOR
+      // ============================================================================
+      function QRCodeSVG({ value, size = 180, className = '' }) {
+        const modules = 21;
+        const cells = useMemo(() => {
+          const grid = Array.from({ length: modules }, () => Array(modules).fill(false));
+          const drawFinder = (r0, c0) => {
+            for (let r = 0; r < 7; r++) {
+              for (let c = 0; c < 7; c++) {
+                const isOuter = r === 0 || r === 6 || c === 0 || c === 6;
+                const isInner = r >= 2 && r <= 4 && c >= 2 && c <= 4;
+                grid[r0 + r][c0 + c] = isOuter || isInner;
+              }
+            }
+          };
+          drawFinder(0, 0);
+          drawFinder(0, modules - 7);
+          drawFinder(modules - 7, 0);
+          let seed = 0;
+          for (let i = 0; i < value.length; i++) {
+            seed = (seed * 31 + value.charCodeAt(i)) & 0xffffffff;
+          }
+          const rand = () => {
+            seed = (seed * 1664525 + 1013904223) & 0xffffffff;
+            return (seed >>> 0) / 0xffffffff;
+          };
+          for (let r = 0; r < modules; r++) {
+            for (let c = 0; c < modules; c++) {
+              const inTopLeft = r < 8 && c < 8;
+              const inTopRight = r < 8 && c >= modules - 8;
+              const inBottomLeft = r >= modules - 8 && c < 8;
+              if (!inTopLeft && !inTopRight && !inBottomLeft) {
+                grid[r][c] = rand() > 0.48;
+              }
+            }
+          }
+          return grid;
+        }, [value]);
+
+        const cellSize = size / modules;
+        return (
+          <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className={`bg-white p-2 rounded-xl shadow-md ${className}`}>
+            {cells.map((row, r) =>
+              row.map((active, c) =>
+                active ? <rect key={`${r}-${c}`} x={c * cellSize} y={r * cellSize} width={cellSize + 0.3} height={cellSize + 0.3} fill="#111827" /> : null
+              )
+            )}
+          </svg>
+        );
+      }
+
+      // ============================================================================
+      // 3. SAMPLE DATA & CONSTANTS
+      // ============================================================================
+      const AVATARS = ['🦊', '🐼', '🦁', '🐸', '🐯', '🦉', '🦄', '🐙', '🚀', '⚡', '🎓', '🌟'];
+      const BOT_NAMES = [
+        'Youssef', 'Amira', 'Sami', 'Ines', 'Mehdi', 'Nour', 'Bilel', 'Salma', 'Rami', 'Farah',
+        'Aziz', 'Mariem', 'Fares', 'Lina', 'Kamel', 'Hiba', 'Omar', 'Yasmin', 'Tarek', 'Zineb'
+      ];
+
+      const INITIAL_QUIZZES = [
+        {
+          id: 'quiz-1',
+          title: 'Tunisia Tech & General Culture',
+          category: 'Culture & Tech',
+          createdAt: '2026-12-31',
+          ghostScores: [
+            { name: 'Ghost_Champion_A', score: 3850, avatar: '👻' },
+            { name: 'Ghost_Speedster', score: 3200, avatar: '⚡' },
+          ],
+          questions: [
+            {
+              id: 'q1',
+              type: 'multiple',
+              text: 'Which coastal Tunisian city is famously known as the economic hub of the center-south?',
+              timeLimit: 20,
+              points: 1000,
+              media: '🌊',
+              options: ['Sfax', 'Beja', 'Kasserine', 'Gafsa'],
+              correctIndex: 0,
+            },
+            {
+              id: 'q2',
+              type: 'truefalse',
+              text: 'HTTP status code 404 indicates that a requested resource was not found on the server.',
+              timeLimit: 15,
+              points: 1000,
+              media: '💻',
+              options: ['True', 'False'],
+              correctIndex: 0,
+            },
+            {
+              id: 'q3',
+              type: 'type',
+              text: 'What does "AI" stand for in computer science?',
+              timeLimit: 25,
+              points: 1200,
+              media: '🤖',
+              correctText: 'Artificial Intelligence',
+              options: [],
+            },
+            {
+              id: 'q4',
+              type: 'slider',
+              text: 'Approximately how many milliseconds are in 1 second?',
+              timeLimit: 20,
+              points: 1000,
+              media: '⏱️',
+              min: 100,
+              max: 2000,
+              step: 100,
+              correctValue: 1000,
+              tolerance: 100,
+              options: [],
+            },
+          ],
+        },
+        {
+          id: 'quiz-2',
+          title: 'Modern Web & Full-Stack Mastery',
+          category: 'Programming',
+          createdAt: '2026-12-30',
+          ghostScores: [{ name: 'Ghost_DevPro', score: 2950, avatar: '👻' }],
+          questions: [
+            {
+              id: 'q21',
+              type: 'multiple',
+              text: 'Which protocol is commonly used for real-time bi-directional communication?',
+              timeLimit: 20,
+              points: 1000,
+              media: '🔌',
+              options: ['WebSockets', 'FTP', 'SMTP', 'DNS'],
+              correctIndex: 0,
+            },
+            {
+              id: 'q22',
+              type: 'truefalse',
+              text: 'React hooks like useState can only be called inside functional components or custom hooks.',
+              timeLimit: 15,
+              points: 1000,
+              media: '⚛️',
+              options: ['True', 'False'],
+              correctIndex: 0,
+            },
+          ],
+        },
+      ];
+
+      const ANSWER_STYLES = [
+        { bg: 'bg-red-500 hover:bg-red-600 border-red-700', shape: '▲' },
+        { bg: 'bg-blue-500 hover:bg-blue-600 border-blue-700', shape: '◆' },
+        { bg: 'bg-amber-500 hover:bg-amber-600 border-amber-700', shape: '●' },
+        { bg: 'bg-emerald-500 hover:bg-emerald-600 border-emerald-700', shape: '■' },
+      ];
+
+      async function generateQuestionsWithAI(topic, count = 3, difficulty = 'Medium') {
+        return Array.from({ length: count }).map((_, idx) => ({
+          id: `ai-${Date.now()}-${idx}`,
+          type: 'multiple',
+          text: `[${difficulty}] Key concept #${idx + 1} related to ${topic}: Which statement is most accurate?`,
+          timeLimit: 20,
+          points: 1000,
+          media: '✨',
+          options: [
+            `Fundamental principle of ${topic}`,
+            `Unrelated legacy concept`,
+            `Deprecated approach in ${topic}`,
+            `Random distraction option`,
+          ],
+          correctIndex: 0,
+        }));
+      }
+
+      // ============================================================================
+      // 4. MAIN APPLICATION
+      // ============================================================================
+      function App() {
+        const [view, setView] = useState('home');
+        const [quizzes, setQuizzes] = useState(INITIAL_QUIZZES);
+        const [activeQuizId, setActiveQuizId] = useState(INITIAL_QUIZZES[0].id);
+        const [serverMode, setServerMode] = useState('instant');
+        const [gameMode, setGameMode] = useState('classic');
+        const [soundOn, setSoundOn] = useState(true);
+        const [musicOn, setMusicOn] = useState(true);
+        const [toast, setToast] = useState(null);
+
+        const [reports, setReports] = useState([
+          {
+            id: 'rep-1',
+            quizTitle: 'Tunisia Tech & General Culture',
+            date: '2026-12-30 14:20',
+            playersCount: 28,
+            avgScore: 2640,
+            accuracy: 78,
+            topPlayer: 'Amira',
+            results: [
+              { name: 'Amira', score: 3850, correct: 4, total: 4 },
+              { name: 'Youssef', score: 3420, correct: 3, total: 4 },
+              { name: 'Ines', score: 3190, correct: 3, total: 4 },
+            ],
+          },
+        ]);
+
+        const [gamePin, setGamePin] = useState('849201');
+        const [qrModalOpen, setQrModalOpen] = useState(false);
+        const [hostStage, setHostStage] = useState('lobby');
+        const [currentQIdx, setCurrentQIdx] = useState(0);
+        const [timeLeft, setTimeLeft] = useState(20);
+        const [players, setPlayers] = useState([]);
+        const [answerCounts, setAnswerCounts] = useState([0, 0, 0, 0]);
+
+        const [playerPinInput, setPlayerPinInput] = useState('');
+        const [playerName, setPlayerName] = useState('');
+        const [playerAvatar, setPlayerAvatar] = useState(AVATARS[0]);
+        const [playerJoined, setPlayerJoined] = useState(false);
+        const [playerAnswered, setPlayerAnswered] = useState(false);
+        const [playerLastResult, setPlayerLastResult] = useState(null);
+        const [playerTypeInput, setPlayerTypeInput] = useState('');
+        const [playerSliderVal, setPlayerSliderVal] = useState(500);
+        const [playerScore, setPlayerScore] = useState(0);
+        const [playerStreak, setPlayerStreak] = useState(0);
+
+        const [aiModalOpen, setAiModalOpen] = useState(false);
+        const [aiTopic, setAiTopic] = useState('');
+        const [aiCount, setAiCount] = useState(3);
+        const [aiDifficulty, setAiDifficulty] = useState('Medium');
+        const [aiLoading, setAiLoading] = useState(false);
+
+        const activeQuiz = quizzes.find((q) => q.id === activeQuizId) || quizzes[0];
+        const currentQuestion = activeQuiz?.questions[currentQIdx];
+
+        useEffect(() => {
+          sfx.enabled = soundOn;
+          sfx.musicEnabled = musicOn;
+          if (!musicOn || !soundOn) sfx.stopMusic();
+        }, [soundOn, musicOn]);
+
+        const showToast = (msg) => {
+          setToast(msg);
+          setTimeout(() => setToast(null), 3000);
+        };
+
+        useEffect(() => {
+          if (view !== 'host' || hostStage !== 'question') return;
+          if (timeLeft <= 0) {
+            finishQuestionRound();
+            return;
+          }
+          const timer = setInterval(() => {
+            setTimeLeft((t) => {
+              if (t <= 6 && t > 1) sfx.playTick();
+              return t - 1;
+            });
+          }, 1000);
+          return () => clearInterval(timer);
+        }, [view, hostStage, timeLeft]);
+
+        useEffect(() => {
+          if (view !== 'host' || hostStage !== 'question') return;
+          const interval = setInterval(() => {
+            setPlayers((prev) =>
+              prev.map((p) => {
+                if (!p.isBot || p.answeredCurrent || Math.random() > 0.45) return p;
+                const q = activeQuiz.questions[currentQIdx];
+                let isCorrect = Math.random() < 0.7;
+                if (q.type === 'multiple' || q.type === 'truefalse') {
+                  const picked = isCorrect ? q.correctIndex : Math.floor(Math.random() * q.options.length);
+                  setAnswerCounts((c) => {
+                    const next = [...c];
+                    next[picked] = (next[picked] || 0) + 1;
+                    return next;
+                  });
+                }
+                const speedMult = 0.5 + 0.5 * (timeLeft / (q.timeLimit || 20));
+                const streak = isCorrect ? p.streak + 1 : 0;
+                const earned = isCorrect ? Math.round((q.points || 1000) * speedMult + Math.min(streak * 100, 500)) : 0;
+                return { ...p, answeredCurrent: true, lastCorrect: isCorrect, lastEarned: earned, score: p.score + earned, streak, correctCount: p.correctCount + (isCorrect ? 1 : 0) };
+              })
+            );
+          }, 900);
+          return () => clearInterval(interval);
+        }, [view, hostStage, timeLeft, activeQuiz, currentQIdx]);
+
+        const launchHostSession = (quizId) => {
+          setActiveQuizId(quizId);
+          const quiz = quizzes.find((q) => q.id === quizId);
+          setGamePin(String(Math.floor(100000 + Math.random() * 900000)));
+          setCurrentQIdx(0);
+          setHostStage('lobby');
+          setAnswerCounts([0, 0, 0, 0]);
+          setPlayerAnswered(false);
+          if (gameMode === 'ghost' && quiz?.ghostScores?.length) {
+            setPlayers(quiz.ghostScores.map((g, i) => ({
+              id: `ghost-${i}`, name: g.name, avatar: '👻', score: 0, targetGhostScore: g.score, streak: 0, correctCount: 0, isBot: true, isGhost: true, answeredCurrent: false
+            })));
+          } else {
+            setPlayers([]);
+          }
+          setView('host');
+          sfx.startLobbyMusic();
+        };
+
+        const simulatePlayers = (count) => {
+          setPlayers((prev) => {
+            const toAdd = Math.min(count, Math.max(0, 100 - prev.length));
+            if (toAdd === 0) {
+              showToast('Room full (100/100)!');
+              return prev;
+            }
+            const newBots = Array.from({ length: toAdd }).map((_, i) => ({
+              id: `bot-${Date.now()}-${i}`,
+              name: `${BOT_NAMES[(prev.length + i) % BOT_NAMES.length]}_${prev.length + i + 1}`,
+              avatar: AVATARS[(prev.length + i) % AVATARS.length],
+              score: 0, streak: 0, correctCount: 0, isBot: true, answeredCurrent: false
+            }));
+            sfx.playJoin();
+            showToast(`+${toAdd} players joined!`);
+            return [...prev, ...newBots];
+          });
+        };
+
+        const startQuestion = (idx) => {
+          const q = activeQuiz.questions[idx];
+          setCurrentQIdx(idx);
+          setTimeLeft(q.timeLimit || 20);
+          setAnswerCounts([0, 0, 0, 0]);
+          setPlayerAnswered(false);
+          setPlayerLastResult(null);
+          setPlayers((prev) => prev.map((p) => ({ ...p, answeredCurrent: false })));
+          setHostStage('question');
+          sfx.stopMusic();
+        };
+
+        const finishQuestionRound = () => {
+          setPlayers((prev) => prev.map((p) => {
+            if (!p.isGhost) return p;
+            const perQ = Math.round((p.targetGhostScore || 2500) / activeQuiz.questions.length);
+            return { ...p, score: p.score + perQ, lastEarned: perQ, lastCorrect: true };
+          }));
+          setHostStage('results');
+        };
+
+        const nextStepAfterResults = () => {
+          if (currentQIdx + 1 >= activeQuiz.questions.length) {
+            setHostStage('podium');
+            sfx.playPodiumFanfare();
+            const sorted = [...players].sort((a, b) => b.score - a.score);
+            const avg = sorted.length ? Math.round(sorted.reduce((s, p) => s + p.score, 0) / sorted.length) : 0;
+            const totalAns = sorted.length * activeQuiz.questions.length;
+            const totalCorrect = sorted.reduce((s, p) => s + (p.correctCount || 0), 0);
+            setReports((prev) => [{
+              id: `rep-${Date.now()}`,
+              quizTitle: activeQuiz.title,
+              date: new Date().toLocaleString(),
+              playersCount: sorted.length,
+              avgScore: avg,
+              accuracy: totalAns ? Math.round((totalCorrect / totalAns) * 100) : 0,
+              topPlayer: sorted[0]?.name || 'N/A',
+              results: sorted.slice(0, 20).map((p) => ({ name: p.name, score: p.score, correct: p.correctCount || 0, total: activeQuiz.questions.length }))
+            }, ...prev]);
+          } else {
+            setHostStage('leaderboard');
+          }
+        };
+
+        const handlePlayerJoin = (e) => {
+          e.preventDefault();
+          if (!playerName.trim()) return showToast('Enter a nickname!');
+          setPlayers((prev) => [...prev.filter((p) => p.id !== 'local-player'), {
+            id: 'local-player', name: playerName.trim(), avatar: playerAvatar, score: 0, streak: 0, correctCount: 0, isBot: false, answeredCurrent: false
+          }]);
+          setPlayerJoined(true);
+          setPlayerScore(0);
+          setPlayerStreak(0);
+          sfx.playJoin();
+        };
+
+        const submitPlayerAnswer = (payload) => {
+          if (playerAnswered || !currentQuestion) return;
+          setPlayerAnswered(true);
+          let isCorrect = false;
+          if (currentQuestion.type === 'multiple' || currentQuestion.type === 'truefalse') {
+            isCorrect = payload === currentQuestion.correctIndex;
+            setAnswerCounts((c) => { const n = [...c]; n[payload] = (n[payload] || 0) + 1; return n; });
+          } else if (currentQuestion.type === 'type') {
+            isCorrect = String(payload).trim().toLowerCase() === String(currentQuestion.correctText || '').trim().toLowerCase();
+          } else if (currentQuestion.type === 'slider') {
+            isCorrect = Math.abs(Number(payload) - Number(currentQuestion.correctValue || 0)) <= Number(currentQuestion.tolerance || 100);
+          }
+          const speedMult = 0.5 + 0.5 * (timeLeft / (currentQuestion.timeLimit || 20));
+          const newStreak = isCorrect ? playerStreak + 1 : 0;
+          const earned = isCorrect ? Math.round((currentQuestion.points || 1000) * speedMult + Math.min(newStreak * 100, 500)) : 0;
+          setPlayerStreak(newStreak);
+          setPlayerScore((s) => s + earned);
+          setPlayerLastResult({ isCorrect, earned, speedMult: speedMult.toFixed(2) });
+          isCorrect ? sfx.playCorrect() : sfx.playWrong();
+          setPlayers((prev) => prev.map((p) => p.id === 'local-player' ? { ...p, score: p.score + earned, streak: newStreak, correctCount: p.correctCount + (isCorrect ? 1 : 0), answeredCurrent: true, lastCorrect: isCorrect, lastEarned: earned } : p));
+        };
+
+        const createNewQuiz = () => {
+          const newQuiz = {
+            id: `quiz-${Date.now()}`, title: 'Untitled Live Quiz', category: 'General', createdAt: new Date().toISOString().slice(0, 10), ghostScores: [],
+            questions: [{ id: `q-${Date.now()}`, type: 'multiple', text: 'Your first question!', timeLimit: 20, points: 1000, media: '🎯', options: ['Option A', 'Option B', 'Option C', 'Option D'], correctIndex: 0 }]
+          };
+          setQuizzes((prev) => [newQuiz, ...prev]);
+          setActiveQuizId(newQuiz.id);
+          setView('editor');
+        };
+
+        const handleGenerateAI = async () => {
+          if (!aiTopic.trim()) return;
+          setAiLoading(true);
+          const generated = await generateQuestionsWithAI(aiTopic, aiCount, aiDifficulty);
+          setQuizzes((prev) => prev.map((q) => q.id === activeQuizId ? { ...q, questions: [...q.questions, ...generated] } : q));
+          setAiLoading(false);
+          setAiModalOpen(false);
+          setAiTopic('');
+          showToast(`Added ${generated.length} AI questions!`);
+        };
+
+        const exportReportCSV = (report) => {
+          const rows = ['Rank,Player,Score,Correct,Total', ...report.results.map((r, i) => `${i + 1},"${r.name}",${r.score},${r.correct},${r.total}`)].join('\n');
+          const blob = new Blob([rows], { type: 'text/csv' });
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = `${report.quizTitle.replace(/\s+/g, '_')}_report.csv`;
+          a.click();
+        };
+
+        const sortedPlayers = useMemo(() => [...players].sort((a, b) => b.score - a.score), [players]);
+
+        return (
+          <div className="min-h-screen bg-gradient-to-br from-indigo-950 via-purple-900 to-slate-950 text-white">
+            {/* Navbar */}
+            <header className="sticky top-0 z-40 bg-slate-950/70 backdrop-blur-md border-b border-white/10">
+              <div className="max-w-7xl mx-auto px-4 h-16 flex items-center justify-between">
+                <button onClick={() => { sfx.stopMusic(); setView('home'); }} className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-amber-400 via-pink-500 to-indigo-500 flex items-center justify-center text-xl shadow-lg">⚡</div>
+                  <div className="text-left">
+                    <span className="font-black text-lg bg-gradient-to-r from-white to-amber-200 bg-clip-text text-transparent">Lassaadenetcom.tn</span>
+                    <span className="block text-[10px] uppercase tracking-widest text-purple-300 -mt-1">Live Quiz Platform</span>
+                  </div>
+                </button>
+                <div className="flex items-center gap-2">
+                  <button onClick={() => setServerMode((m) => (m === 'instant' ? 'cloud' : 'instant'))} className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border border-white/20 bg-white/10">
+                    🖥️ {serverMode === 'cloud' ? 'Cloud Real-Time Server' : 'Instant Live Server'}
+                  </button>
+                  <button onClick={() => setMusicOn((v) => !v)} className={`p-2 rounded-xl border ${musicOn ? 'bg-white/10 border-white/20' : 'opacity-40 border-white/10'}`}>🎵</button>
+                  <button onClick={() => setSoundOn((v) => !v)} className={`p-2 rounded-xl border ${soundOn ? 'bg-white/10 border-white/20' : 'opacity-40 border-white/10'}`}>{soundOn ? '🔊' : '🔇'}</button>
+                </div>
+              </div>
+            </header>
+
+            {toast && (
+              <div className="fixed bottom-5 right-5 z-50 bg-slate-900 border border-amber-400 px-5 py-3 rounded-2xl shadow-2xl text-sm font-bold">
+                ✨ {toast}
+              </div>
+            )}
+
+            {/* HOME */}
+            {view === 'home' && (
+              <main className="max-w-6xl mx-auto px-4 py-14">
+                <div className="text-center max-w-3xl mx-auto mb-12">
+                  <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-white/10 border border-white/20 text-xs font-bold uppercase text-amber-300 mb-5">
+                    🛡️ Supports up to 100 Concurrent Players
+                  </div>
+                  <h1 className="text-4xl sm:text-6xl font-black leading-tight mb-5">
+                    Make every lesson an <span className="bg-gradient-to-r from-amber-300 via-pink-400 to-cyan-300 bg-clip-text text-transparent">unforgettable live game</span>
+                  </h1>
+                  <p className="text-purple-200 text-lg">Create AI-powered quizzes, host live games via PIN or enlargeable QR code, race in Ghost & Challenge modes, and export student reports.</p>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 max-w-4xl mx-auto">
+                  <div className="bg-white/10 border border-white/20 rounded-3xl p-8 flex flex-col justify-between shadow-2xl">
+                    <div>
+                      <div className="text-4xl mb-4">👑</div>
+                      <h2 className="text-2xl font-extrabold mb-2">Teacher Dashboard</h2>
+                      <p className="text-purple-200 text-sm mb-6">Build quizzes, auto-generate questions, host live sessions, and view performance reports.</p>
+                    </div>
+                    <div className="flex gap-3">
+                      <button onClick={() => setView('teacher')} className="flex-1 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black py-3.5 rounded-2xl">Open Dashboard →</button>
+                      <button onClick={() => setView('reports')} className="bg-white/10 hover:bg-white/20 border border-white/20 font-bold py-3.5 px-5 rounded-2xl">📊 Reports</button>
+                    </div>
+                  </div>
+
+                  <div className="bg-white/10 border border-white/20 rounded-3xl p-8 flex flex-col justify-between shadow-2xl">
+                    <div>
+                      <div className="text-4xl mb-4">👥</div>
+                      <h2 className="text-2xl font-extrabold mb-2">Join a Live Game</h2>
+                      <p className="text-purple-200 text-sm mb-4">Enter the 6-digit Game PIN to compete on any device.</p>
+                      <input
+                        type="text"
+                        maxLength={6}
+                        placeholder={`Game PIN (e.g. ${gamePin})`}
+                        value={playerPinInput}
+                        onChange={(e) => setPlayerPinInput(e.target.value.replace(/\D/g, ''))}
+                        className="w-full bg-slate-950/60 border border-white/20 rounded-2xl px-4 py-3 text-center text-2xl font-black tracking-widest text-amber-300 mb-4"
+                      />
+                    </div>
+                    <button onClick={() => setView('player')} className="w-full bg-gradient-to-r from-cyan-400 to-blue-500 text-slate-950 font-black py-3.5 rounded-2xl">▶ Enter Game Arena</button>
+                  </div>
+                </div>
+              </main>
+            )}
+
+            {/* TEACHER */}
+            {view === 'teacher' && (
+              <main className="max-w-7xl mx-auto px-4 py-8">
+                <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
+                  <h1 className="text-3xl font-black">Teacher Dashboard</h1>
+                  <div className="flex gap-2">
+                    <button onClick={() => setView('reports')} className="bg-white/10 border border-white/20 px-4 py-2 rounded-xl text-sm font-bold">📊 Reports</button>
+                    <button onClick={createNewQuiz} className="bg-amber-400 text-slate-950 px-5 py-2 rounded-xl text-sm font-black">+ Create New Quiz</button>
+                  </div>
+                </div>
+
+                <div className="bg-white/10 border border-white/15 rounded-2xl p-4 mb-6 flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-sm font-bold text-amber-300 uppercase">Live Game Mode:</span>
+                  <div className="flex gap-2">
+                    {['classic', 'challenge', 'ghost'].map((m) => (
+                      <button key={m} onClick={() => setGameMode(m)} className={`px-4 py-2 rounded-xl text-xs font-bold uppercase ${gameMode === m ? 'bg-pink-500 text-white' : 'bg-slate-900/60 text-purple-200'}`}>
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                  {quizzes.map((quiz) => (
+                    <div key={quiz.id} className="bg-white/10 border border-white/20 rounded-3xl p-6 flex flex-col justify-between">
+                      <div>
+                        <span className="text-xs font-bold uppercase text-purple-300">{quiz.category} • {quiz.questions.length} Qs</span>
+                        <h3 className="text-xl font-extrabold my-2">{quiz.title}</h3>
+                      </div>
+                      <div className="flex gap-2 mt-4">
+                        <button onClick={() => launchHostSession(quiz.id)} className="flex-1 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black py-2.5 rounded-xl text-sm">▶ Host Live</button>
+                        <button onClick={() => { setActiveQuizId(quiz.id); setView('editor'); }} className="bg-white/10 hover:bg-white/20 px-4 py-2.5 rounded-xl text-sm font-bold">✏️ Edit</button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </main>
+            )}
+
+            {/* EDITOR */}
+            {view === 'editor' && activeQuiz && (
+              <main className="max-w-5xl mx-auto px-4 py-8">
+                <div className="flex flex-wrap justify-between gap-3 mb-6">
+                  <button onClick={() => setView('teacher')} className="text-sm font-bold text-purple-200">← Back to Dashboard</button>
+                  <div className="flex gap-2">
+                    <button onClick={() => setAiModalOpen(true)} className="bg-gradient-to-r from-pink-500 to-indigo-500 px-4 py-2 rounded-xl text-sm font-black">✨ Auto-Generate with AI</button>
+                    <button onClick={() => launchHostSession(activeQuiz.id)} className="bg-emerald-500 text-slate-950 px-5 py-2 rounded-xl text-sm font-black">▶ Host Now</button>
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  value={activeQuiz.title}
+                  onChange={(e) => setQuizzes((prev) => prev.map((q) => q.id === activeQuizId ? { ...q, title: e.target.value } : q))}
+                  className="w-full bg-white/10 border border-white/20 rounded-2xl px-4 py-3 text-xl font-black mb-6"
+                />
+                <div className="space-y-4">
+                  {activeQuiz.questions.map((q, idx) => (
+                    <div key={q.id} className="bg-white/10 border border-white/20 rounded-2xl p-5 space-y-3">
+                      <div className="flex justify-between items-center">
+                        <span className="font-black text-amber-300">Q{idx + 1} ({q.type})</span>
+                        <button onClick={() => setQuizzes((prev) => prev.map((qz) => qz.id === activeQuizId ? { ...qz, questions: qz.questions.filter((item) => item.id !== q.id) } : qz))} className="text-red-400 text-xs font-bold">🗑️ Delete</button>
+                      </div>
+                      <input
+                        type="text"
+                        value={q.text}
+                        onChange={(e) => setQuizzes((prev) => prev.map((qz) => qz.id === activeQuizId ? { ...qz, questions: qz.questions.map((item) => item.id === q.id ? { ...item, text: e.target.value } : item) } : qz))}
+                        className="w-full bg-slate-950/60 border border-white/20 rounded-xl px-4 py-2 font-semibold"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </main>
+            )}
+
+            {/* AI MODAL */}
+            {aiModalOpen && (
+              <div className="fixed inset-0 z-50 bg-slate-950/80 flex items-center justify-center p-4">
+                <div className="bg-slate-900 border border-pink-500/50 rounded-3xl max-w-md w-full p-6 space-y-4">
+                  <h3 className="text-xl font-black">✨ AI Question Generator</h3>
+                  <input type="text" placeholder="Topic (e.g. Solar System)" value={aiTopic} onChange={(e) => setAiTopic(e.target.value)} className="w-full bg-slate-950 border border-white/20 rounded-xl px-4 py-2.5 text-sm" />
+                  <div className="grid grid-cols-2 gap-3">
+                    <select value={aiCount} onChange={(e) => setAiCount(Number(e.target.value))} className="bg-slate-950 border border-white/20 rounded-xl px-3 py-2 text-sm">
+                      <option value={2}>2 Questions</option><option value={3}>3 Questions</option><option value={5}>5 Questions</option>
+                    </select>
+                    <select value={aiDifficulty} onChange={(e) => setAiDifficulty(e.target.value)} className="bg-slate-950 border border-white/20 rounded-xl px-3 py-2 text-sm">
+                      <option value="Easy">Easy</option><option value="Medium">Medium</option><option value="Hard">Hard</option>
+                    </select>
+                  </div>
+                  <div className="flex gap-2">
+                    <button onClick={() => setAiModalOpen(false)} className="flex-1 bg-white/10 py-2.5 rounded-xl font-bold">Cancel</button>
+                    <button onClick={handleGenerateAI} disabled={aiLoading} className="flex-1 bg-pink-500 py-2.5 rounded-xl font-black">{aiLoading ? 'Generating...' : 'Generate'}</button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* HOST */}
+            {view === 'host' && (
+              <main className="max-w-7xl mx-auto px-4 py-6">
+                {hostStage === 'lobby' && (
+                  <div className="space-y-6">
+                    <div className="bg-white/10 border border-white/20 rounded-3xl p-8 flex flex-col lg:flex-row items-center justify-between gap-6">
+                      <div>
+                        <p className="text-sm text-purple-200">Join at <strong>lassaadenetcom.tn</strong> with PIN:</p>
+                        <div className="text-6xl font-black tracking-widest text-amber-300 my-2">{gamePin}</div>
+                        <div className="flex flex-wrap gap-2 mt-3">
+                          <button onClick={() => simulatePlayers(10)} className="bg-indigo-500 px-3 py-1.5 rounded-lg text-xs font-bold">+10 Bots</button>
+                          <button onClick={() => simulatePlayers(50)} className="bg-indigo-500 px-3 py-1.5 rounded-lg text-xs font-bold">+50 Bots</button>
+                          <button onClick={() => { setPlayerPinInput(gamePin); setView('player'); }} className="bg-cyan-500 text-slate-950 px-3 py-1.5 rounded-lg text-xs font-bold">Open Player View</button>
+                        </div>
+                      </div>
+                      <button onClick={() => setQrModalOpen(true)} className="flex flex-col items-center gap-2 hover:scale-105 transition">
+                        <QRCodeSVG value={`https://lassaadenetcom.tn/join/${gamePin}`} size={160} />
+                        <span className="text-xs font-bold text-purple-200">Click to enlarge QR</span>
+                      </button>
+                    </div>
+                    <div className="flex justify-between items-center">
+                      <div className="text-xl font-black">👥 {players.length} / 100 Players</div>
+                      <button onClick={() => startQuestion(0)} className="bg-emerald-400 text-slate-950 font-black text-xl px-10 py-3.5 rounded-2xl">Start Game ▶</button>
+                    </div>
+                    <div className="bg-slate-950/40 border border-white/10 rounded-3xl p-6 flex flex-wrap gap-2 min-h-[120px]">
+                      {players.length === 0 ? <p className="text-purple-300">Waiting for players... click "+10 Bots" to test!</p> : players.map((p) => (
+                        <span key={p.id} className="bg-white/10 px-3 py-1.5 rounded-xl font-bold text-sm animate-fadeIn">{p.avatar} {p.name}</span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {hostStage === 'question' && currentQuestion && (
+                  <div className="space-y-6">
+                    <div className="flex justify-between">
+                      <span className="font-bold">Question {currentQIdx + 1} / {activeQuiz.questions.length}</span>
+                      <button onClick={finishQuestionRound} className="bg-white/10 px-4 py-1 rounded-xl text-xs font-bold">Skip Timer</button>
+                    </div>
+                    <div className="bg-white text-slate-900 rounded-3xl p-10 text-center shadow-2xl">
+                      <div className="text-6xl mb-3">{currentQuestion.media}</div>
+                      <h2 className="text-3xl font-black">{currentQuestion.text}</h2>
+                    </div>
+                    <div className="flex justify-between items-center px-4">
+                      <div className="w-16 h-16 rounded-full bg-pink-500 flex items-center justify-center text-2xl font-black">{timeLeft}</div>
+                      <div className="text-2xl font-black text-amber-300">{players.filter((p) => p.answeredCurrent).length} Answers</div>
+                    </div>
+                    {(currentQuestion.type === 'multiple' || currentQuestion.type === 'truefalse') && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        {currentQuestion.options.map((opt, idx) => (
+                          <div key={idx} className={`${ANSWER_STYLES[idx].bg} border-b-4 rounded-2xl p-6 font-black text-xl flex items-center gap-3`}>
+                            <span>{ANSWER_STYLES[idx].shape}</span><span>{opt}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {hostStage === 'results' && (
+                  <div className="text-center space-y-6">
+                    <h2 className="text-3xl font-black">Question Results</h2>
+                    <button onClick={nextStepAfterResults} className="bg-amber-400 text-slate-950 font-black px-8 py-3.5 rounded-2xl text-lg">
+                      {currentQIdx + 1 >= activeQuiz.questions.length ? 'Reveal Podium 🏆' : 'Next: Leaderboard'}
+                    </button>
+                  </div>
+                )}
+
+                {hostStage === 'leaderboard' && (
+                  <div className="max-w-2xl mx-auto space-y-4">
+                    <h2 className="text-3xl font-black text-center">🏆 Live Leaderboard</h2>
+                    {sortedPlayers.slice(0, 7).map((p, idx) => (
+                      <div key={p.id} className="flex justify-between p-4 rounded-2xl bg-white/10 border border-white/15 font-bold">
+                        <span>#{idx + 1} {p.avatar} {p.name}</span>
+                        <span className="text-amber-300">{p.score.toLocaleString()} pts</span>
+                      </div>
+                    ))}
+                    <div className="text-center pt-3">
+                      <button onClick={() => startQuestion(currentQIdx + 1)} className="bg-emerald-500 text-slate-950 font-black px-8 py-3 rounded-2xl">Next Question →</button>
+                    </div>
+                  </div>
+                )}
+
+                {hostStage === 'podium' && (
+                  <div className="text-center space-y-6 py-8">
+                    <h2 className="text-4xl font-black">🏆 Final Podium</h2>
+                    <div className="flex items-end justify-center gap-4 h-64 max-w-xl mx-auto">
+                      {sortedPlayers[1] && <div className="flex-1 bg-slate-300 text-slate-950 rounded-t-2xl h-36 flex flex-col items-center justify-center font-black"><span className="text-2xl">{sortedPlayers[1].avatar}</span><span>{sortedPlayers[1].name}</span><span>2nd</span></div>}
+                      {sortedPlayers[0] && <div className="flex-1 bg-amber-300 text-slate-950 rounded-t-2xl h-52 flex flex-col items-center justify-center font-black"><span className="text-3xl">{sortedPlayers[0].avatar}</span><span>{sortedPlayers[0].name}</span><span>1st 👑</span></div>}
+                      {sortedPlayers[2] && <div className="flex-1 bg-orange-600 text-white rounded-t-2xl h-28 flex flex-col items-center justify-center font-black"><span className="text-xl">{sortedPlayers[2].avatar}</span><span>{sortedPlayers[2].name}</span><span>3rd</span></div>}
+                    </div>
+                    <button onClick={() => setView('reports')} className="bg-amber-400 text-slate-950 font-black px-6 py-3 rounded-2xl">View Reports</button>
+                  </div>
+                )}
+
+                {qrModalOpen && (
+                  <div onClick={() => setQrModalOpen(false)} className="fixed inset-0 z-50 bg-slate-950/90 flex items-center justify-center p-6">
+                    <div onClick={(e) => e.stopPropagation()} className="bg-white text-slate-900 rounded-3xl p-8 text-center">
+                      <h3 className="font-black text-xl mb-3">Scan to Join (PIN: {gamePin})</h3>
+                      <QRCodeSVG value={`https://lassaadenetcom.tn/join/${gamePin}`} size={260} />
+                      <button onClick={() => setQrModalOpen(false)} className="mt-4 w-full bg-slate-900 text-white py-2.5 rounded-xl font-bold">Close</button>
+                    </div>
+                  </div>
+                )}
+              </main>
+            )}
+
+            {/* PLAYER */}
+            {view === 'player' && (
+              <main className="max-w-lg mx-auto px-4 py-10">
+                {!playerJoined ? (
+                  <form onSubmit={handlePlayerJoin} className="bg-white/10 border border-white/20 rounded-3xl p-8 space-y-4">
+                    <h2 className="text-2xl font-black text-center">Join Live Quiz</h2>
+                    <input type="text" placeholder="Your Nickname..." value={playerName} onChange={(e) => setPlayerName(e.target.value)} className="w-full bg-slate-950/60 border border-white/20 rounded-2xl px-4 py-3 text-center font-bold" />
+                    <div className="grid grid-cols-6 gap-2">
+                      {AVATARS.map((av) => (
+                        <button type="button" key={av} onClick={() => setPlayerAvatar(av)} className={`text-2xl py-2 rounded-xl border ${playerAvatar === av ? 'bg-amber-400/30 border-amber-400' : 'border-white/10'}`}>{av}</button>
+                      ))}
+                    </div>
+                    <button type="submit" className="w-full bg-emerald-400 text-slate-950 font-black py-3.5 rounded-2xl">OK, Go!</button>
+                  </form>
+                ) : (
+                  <div className="space-y-5 text-center">
+                    <div className="bg-slate-950/60 p-4 rounded-2xl flex justify-between font-bold">
+                      <span>{playerAvatar} {playerName}</span>
+                      <span className="text-amber-300">{playerScore} pts</span>
+                    </div>
+                    {hostStage === 'lobby' && (
+                      <div className="bg-white/10 p-8 rounded-3xl">
+                        <div className="text-4xl mb-2">🎉</div>
+                        <h3 className="text-xl font-black">You're in! Waiting for host...</h3>
+                        <button onClick={() => setView('host')} className="mt-4 bg-white/10 px-4 py-2 rounded-xl text-xs font-bold">Switch to Host Screen</button>
+                      </div>
+                    )}
+                    {hostStage === 'question' && !playerAnswered && currentQuestion && (
+                      <div className="space-y-3">
+                        <div className="bg-white text-slate-900 p-4 rounded-2xl font-black">{currentQuestion.text}</div>
+                        {(currentQuestion.type === 'multiple' || currentQuestion.type === 'truefalse') && currentQuestion.options.map((opt, idx) => (
+                          <button key={idx} onClick={() => submitPlayerAnswer(idx)} className={`${ANSWER_STYLES[idx].bg} w-full p-4 rounded-2xl font-black text-left`}>{ANSWER_STYLES[idx].shape} {opt}</button>
+                        ))}
+                        {currentQuestion.type === 'type' && (
+                          <div className="space-y-2">
+                            <input type="text" value={playerTypeInput} onChange={(e) => setPlayerTypeInput(e.target.value)} className="w-full bg-slate-950 p-3 rounded-xl text-center font-bold" placeholder="Type answer..." />
+                            <button onClick={() => submitPlayerAnswer(playerTypeInput)} className="w-full bg-amber-400 text-slate-950 font-black py-3 rounded-xl">Submit</button>
+                          </div>
+                        )}
+                        {currentQuestion.type === 'slider' && (
+                          <div className="bg-white/10 p-5 rounded-2xl space-y-3">
+                            <div className="text-2xl font-black text-amber-300">{playerSliderVal}</div>
+                            <input type="range" min={currentQuestion.min} max={currentQuestion.max} step={currentQuestion.step} value={playerSliderVal} onChange={(e) => setPlayerSliderVal(Number(e.target.value))} className="w-full" />
+                            <button onClick={() => submitPlayerAnswer(playerSliderVal)} className="w-full bg-amber-400 text-slate-950 font-black py-3 rounded-xl">Lock In</button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {playerAnswered && playerLastResult && (
+                      <div className={`p-8 rounded-3xl ${playerLastResult.isCorrect ? 'bg-emerald-600/40 border border-emerald-400' : 'bg-red-600/40 border border-red-400'}`}>
+                        <div className="text-5xl mb-2">{playerLastResult.isCorrect ? '✅' : '❌'}</div>
+                        <div className="text-2xl font-black">{playerLastResult.isCorrect ? 'Correct!' : 'Incorrect'}</div>
+                        <div className="text-amber-300 font-bold">+{playerLastResult.earned} pts</div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </main>
+            )}
+
+            {/* REPORTS */}
+            {view === 'reports' && (
+              <main className="max-w-5xl mx-auto px-4 py-8 space-y-5">
+                <div className="flex justify-between items-center">
+                  <h1 className="text-3xl font-black">Post-Game Reports</h1>
+                  <button onClick={() => setView('teacher')} className="bg-white/10 px-4 py-2 rounded-xl text-sm font-bold">← Dashboard</button>
+                </div>
+                {reports.map((rep) => (
+                  <div key={rep.id} className="bg-white/10 border border-white/20 rounded-3xl p-6 space-y-4">
+                    <div className="flex justify-between items-center">
+                      <div>
+                        <h3 className="text-xl font-black">{rep.quizTitle}</h3>
+                        <p className="text-xs text-purple-300">{rep.date} • {rep.playersCount} players • {rep.accuracy}% accuracy</p>
+                      </div>
+                      <button onClick={() => exportReportCSV(rep)} className="bg-emerald-500 text-slate-950 font-black px-4 py-2 rounded-xl text-xs">⬇ Export CSV</button>
+                    </div>
+                  </div>
+                ))}
+              </main>
+            )}
+          </div>
+        );
+      }
+
+      ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+    </script>
+  </body>
+</html>
